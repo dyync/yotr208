@@ -1001,7 +1001,6 @@ def vip_generate(input_path,req_model,req_vers):
 
         global BACKEND_URL
         global VIP_URL
-        global VIP_UDEFAULT_IMAGERL
 
         # print(f'[vip_generate] starting ...')
         # logging.info(f'[vip_generate] starting ...')

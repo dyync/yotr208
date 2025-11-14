@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse, FileResponse
 from datetime import datetime
 import os
 import uuid
-from diffusers import StableVideoDiffusionPipeline, DiffusionPipeline, StableDiffusionXLPipeline
+from diffusers import StableVideoDiffusionPipeline, DiffusionPipeline, StableDiffusionXLPipeline, EulerAncestralDiscreteScheduler
 from PIL import Image
 import torch
 import torch.nn as nn
@@ -49,36 +49,90 @@ current_pipeline = None
 current_model = None
 # image
 def load_model(model_id, device, dtype):
+    """Load the Stable Diffusion XL model with DALL-E 3 LoRA weights"""
+    global current_model
     try:
-        global current_model
-        print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [START] [load_model] trying to load model: {model_id}')
+        print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [START] [load_model] trying to load model...')
         
+        if current_model is not None:
+            print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [load_model] Model already loaded, reusing...')
+            return
+        
+        # Check if CUDA is available
+        if not torch.cuda.is_available():
+            raise RuntimeError("CUDA is not available. This demo requires GPU.")
+        
+        # Load base model
         current_model = StableDiffusionXLPipeline.from_pretrained(
             "fluently/Fluently-XL-Final",
             torch_dtype=torch.float16,
-            use_safetensors=True
+            use_safetensors=True,
         )
-        current_model.load_lora_weights("ehristoforu/dalle-3-xl-v2", weight_name="dalle-3-xl-lora-v2.safetensors", adapter_name="dalle")
+        
+        # Set scheduler
+        current_model.scheduler = EulerAncestralDiscreteScheduler.from_config(current_model.scheduler.config)
+        
+        # Load LoRA weights (this doesn't require PEFT)
+        current_model.load_lora_weights(
+            "ehristoforu/dalle-3-xl-v2", 
+            weight_name="dalle-3-xl-lora-v2.safetensors", 
+            adapter_name="dalle"
+        )
         current_model.set_adapters("dalle")
-
+        
+        # Move to GPU
         current_model.to("cuda")
-    
+        
         print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [START] [load_model] [success] Model loaded!')
+        
     except Exception as e:
         print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [START] [load_model] [error] Failed to load model: {e}')
+        current_model = None
         raise
 # image
-def generate_image(model_id, prompt, device, dtype, output_path):
+def generate_image(
+    prompt: str,
+    negative_prompt: str = "",
+    use_negative_prompt: bool = False,
+    seed: int = 0,
+    width: int = 1024,
+    height: int = 1024,
+    guidance_scale: float = 3.0,
+    randomize_seed: bool = False
+):
+    """Generate image using the loaded model"""
     try:
-        print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] trying to load model: {model_id}')
-        load_model(model_id, device, dtype)
-        print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] Model loaded!')
+        print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] trying to generate image for prompt: {prompt}')
+        
+        # Load model if not already loaded
+        if current_model is None:
+            load_model()
+        
+        # Randomize seed if requested
+        # seed = randomize_seed_fn(seed, randomize_seed)
+        
+        # Handle negative prompt
+        if not use_negative_prompt:
+            negative_prompt = ""
         
         start_time = time.time()
-        print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] generating image for prompt: {prompt}')
-        print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] generating image for output_path: {output_path}')
-        
-        image = current_model(prompt).images[0]
+
+
+
+
+        with torch.inference_mode():
+            image = current_model(
+                    prompt=prompt,
+                    negative_prompt=negative_prompt,
+                    width=width,
+                    height=height,
+                    guidance_scale=guidance_scale,
+                    num_inference_steps=25,
+                    num_images_per_prompt=1,
+                    cross_attention_kwargs={"scale": 0.65},
+                    output_type="pil",
+            ).images[0]
+
         image.save(output_path)
         # save to temp for api
         tmp_output_path = f'/tmp/{output_path}'
@@ -447,11 +501,7 @@ async def generateimage(request: Request):
 
             
             result = generate_image(
-                req_data["image_model"],
-                req_data["image_prompt"],
-                req_data["image_device"],
-                eval(req_data["image_compute_type"]),
-                req_image_path
+                req_data["image_prompt"]
             )
             print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] result {result}')
             logging.info(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] result {result}')
@@ -471,50 +521,8 @@ async def generatevip(request: Request):
         
         if req_data["method"] == "status":
             return JSONResponse({"result_status": 200, "result_data": "ok"})
-            
-        if req_data["method"] == "generate_image":
-            print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] trying to generate image...')
-            logging.info(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] trying to generate image...')
-
-
-            req_image_path = prompt_to_filename(req_data["image_prompt"])
-
-            print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] req_image_path: {req_image_path}')
-            logging.info(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] req_image_path: {req_image_path}')
-
-            
-            result = predict(
-                req_image_path,
-                req_data["req_ver"]
-            )
-            print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] result {result}')
-            logging.info(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [generate_image] result {result}')
-            
-            return JSONResponse({"result_status": 200, "result_data": result})            
-        
-        if req_data["method"] == "go":
-            print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [go] trying to generate image...')
-            logging.info(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [go] trying to generate image...')
-
-
-            req_image_path = prompt_to_filename(req_data["image_prompt"])
-
-            print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [go] req_data["req_path"]: {req_data["req_path"]}')
-            logging.info(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [go] req_data["req_path"]: {req_data["req_path"]}')
-
-            print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [go] req_data["req_ver"]: {req_data["req_ver"]}')
-            logging.info(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [go] req_data["req_ver"]: {req_data["req_ver"]}')
-
-            
-            result = predict(
-                req_data["req_path"],
-                req_data["req_ver"]
-            )
-            print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [go] result {result}')
-            logging.info(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [go] result {result}')
-            
-            return JSONResponse({"result_status": 200, "result_data": result})
-                    
+                     
+  
         if req_data["method"] == "oil":
             print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [go] trying to generate oil...')
             logging.info(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [go] trying to generate oil...')
