@@ -6,7 +6,7 @@ from fastapi.responses import JSONResponse, FileResponse
 from datetime import datetime
 import os
 import uuid
-from diffusers import StableVideoDiffusionPipeline, DiffusionPipeline
+from diffusers import StableVideoDiffusionPipeline, DiffusionPipeline, StableDiffusionXLPipeline
 from PIL import Image
 import torch
 import torch.nn as nn
@@ -53,15 +53,16 @@ def load_model(model_id, device, dtype):
         global current_model
         print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [START] [load_model] trying to load model: {model_id}')
         
-        # if current_model is None:
-        #     current_model = StableDiffusionPipeline.from_pretrained(
-        #         model_id,
-        #         torch_dtype=dtype,
-        #         use_safetensors=True
-        #     ).to(device)
-        current_model = DiffusionPipeline.from_pretrained(
-            "stabilityai/stable-diffusion-2-1"
-        ).to(device)
+        current_model = StableDiffusionXLPipeline.from_pretrained(
+            "fluently/Fluently-XL-Final",
+            torch_dtype=torch.float16,
+            use_safetensors=True
+        )
+        current_model.load_lora_weights("ehristoforu/dalle-3-xl-v2", weight_name="dalle-3-xl-lora-v2.safetensors", adapter_name="dalle")
+        current_model.set_adapters("dalle")
+
+        current_model.to("cuda")
+    
         print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [START] [load_model] [success] Model loaded!')
     except Exception as e:
         print(f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] [START] [load_model] [error] Failed to load model: {e}')
